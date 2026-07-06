@@ -106,13 +106,22 @@ const doClient = axios.create({
   }
 });
 
+function isSlackWebhookUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.hostname === 'hooks.slack.com';
+  } catch (_) {
+    return false;
+  }
+}
+
 async function notifyWebhook(data) {
   if (!webhookUrl) {
     return false;
   }
 
   let payload = data;
-  if (typeof data === 'object' && data !== null && webhookUrl.includes('hooks.slack.com')) {
+  if (typeof data === 'object' && data !== null && isSlackWebhookUrl(webhookUrl)) {
     if (data.event === 'dedicated_inference_created' && data.dedicated_inference) {
       payload = {
         text: `Dedicated Inference created: ${data.dedicated_inference.spec?.name || 'unknown'} (${data.dedicated_inference.id || 'pending-id'}) in ${data.configuration?.region || 'unknown region'} using ${data.configuration?.accelerator_slug || 'unknown accelerator'}.`
@@ -162,8 +171,9 @@ async function listDedicatedInferencesByRegion(region) {
       });
 
       const deployments = response.data.dedicated_inferences || [];
+      const hasNextPage = Boolean(response.data?.links?.pages?.next);
       allDeployments.push(...deployments);
-      hasMorePages = deployments.length === 200;
+      hasMorePages = hasNextPage;
       page += 1;
     } catch (error) {
       console.error(`Error listing dedicated inferences in ${region}:`, error.response?.data || error.message);
@@ -316,9 +326,9 @@ async function checkAndCreateDedicatedInferences() {
 
   const existingByRegion = {};
   for (const deployment of existingManaged) {
-    const region = deployment.region;
-    if (region) {
-      existingByRegion[region] = (existingByRegion[region] || 0) + 1;
+    const deploymentRegion = deployment.region;
+    if (deploymentRegion) {
+      existingByRegion[deploymentRegion] = (existingByRegion[deploymentRegion] || 0) + 1;
     }
   }
 
@@ -333,9 +343,10 @@ async function checkAndCreateDedicatedInferences() {
     }
 
     const baseIndex = existingByRegion[region] || 0;
+    let createdInRegion = 0;
 
-    for (let i = 0; i < remaining; i += 1) {
-      const deploymentName = `${config.namePrefix}-${region}-${baseIndex + i + 1}`;
+    while (remaining > 0) {
+      const deploymentName = `${config.namePrefix}-${region}-${baseIndex + createdInRegion + 1}`;
       console.log(`Attempting to create deployment "${deploymentName}" in ${region}...`);
 
       const createdDeployment = await createDedicatedInference({
@@ -356,6 +367,7 @@ async function checkAndCreateDedicatedInferences() {
       }
 
       created.push(createdDeployment);
+      createdInRegion += 1;
       remaining -= 1;
       console.log(
         `Accepted deployment creation: ${deploymentName} (ID: ${createdDeployment.id || 'pending'}) in ${region} with status ${createdDeployment.status || 'unknown'}`
